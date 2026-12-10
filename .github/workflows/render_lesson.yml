@@ -1,0 +1,68 @@
+name: Academic Video Factory
+
+on:
+  workflow_dispatch:
+    inputs:
+      lesson_file:
+        description: "مسار ملف الدرس الأكاديمي (JSON)"
+        required: true
+        default: "lessons/cs_networks/lesson_01_network_core.json"
+        type: string
+      mode:
+        description: "وضع التشغيل (audio_qa للفحص السريع | full_video للفيديو الكامل 1080p)"
+        required: true
+        default: "audio_qa"
+        type: choice
+        options:
+          - audio_qa
+          - full_video
+      voice:
+        description: "الصوت العربي المستخدم"
+        required: true
+        default: "ar-SA-HamedNeural"
+        type: choice
+        options:
+          - ar-SA-HamedNeural
+          - ar-EG-ShakirNeural
+          - ar-SA-ZariyahNeural
+
+jobs:
+  build-lesson:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: سحب ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: إعداد Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: تثبيت ffmpeg والخطوط العربية
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
+
+      - name: تثبيت مكتبات Python و Chromium
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: تشغيل محرك الإنتاج الأكاديمي
+        run: |
+          python3 engine/build_lesson.py \
+            --lesson "${{ inputs.lesson_file }}" \
+            --mode "${{ inputs.mode }}" \
+            --voice "${{ inputs.voice }}" \
+            --out-dir "dist"
+
+      - name: رفع المخرجات الجاهزة للتنزيل
+        uses: actions/upload-artifact@v4
+        with:
+          name: lesson-output-${{ inputs.mode }}
+          path: dist/
+          retention-days: 7
