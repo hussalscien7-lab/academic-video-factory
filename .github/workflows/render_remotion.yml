@@ -1,0 +1,85 @@
+name: Remotion Academic Studio (Phase 1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "وضع التشغيل (audio_qa للصوت + 4 لقطات | full_video للفيديو الكامل 1080p @ 30fps)"
+        required: true
+        default: "full_video"
+        type: choice
+        options:
+          - full_video
+          - audio_qa
+      tts_engine:
+        description: "محرك الصوت (gemini يستخدم Gemini 3.8 Flash TTS إن أضفت GEMINI_API_KEY في Secrets)"
+        required: true
+        default: "gemini"
+        type: choice
+        options:
+          - gemini
+          - edge
+
+jobs:
+  render-studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: سحب ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: إعداد Python 3.12 و Node.js 20
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: تثبيت ffmpeg والخطوط العربية
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core
+
+      - name: تثبيت مكتبات الصوت (Gemini 3.8 TTS + Edge Fallback)
+        run: |
+          pip install --upgrade "google-genai>=2.33.0" "edge-tts>=7.0.0"
+
+      - name: توليد الصوت العربي وتوقيت المشاهد
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 engine/generate_audio_v3.py \
+            --lesson lessons/cs_networks/demo_tollbooth_lr_ds.json \
+            --out-audio studio/public/narration.mp3 \
+            --out-timeline studio/timeline.json \
+            --tts-engine "${{ inputs.tts_engine }}"
+
+      - name: تثبيت Remotion
+        working-directory: studio
+        run: |
+          npm install
+          npx remotion browser ensure
+
+      - name: تصيير اللقطات أو الفيديو الكامل بدقة 1080p @ 30fps
+        working-directory: studio
+        run: |
+          mkdir -p ../dist_studio
+          cp public/narration.mp3 ../dist_studio/
+          cp timeline.json ../dist_studio/
+          if [ "${{ inputs.mode }}" = "audio_qa" ]; then
+            npx remotion still TollboothLesson ../dist_studio/shot_1_tollbooth.png --frame=300 --props=./timeline.json
+            npx remotion still TollboothLesson ../dist_studio/shot_2_fiber.png --frame=600 --props=./timeline.json
+            npx remotion still TollboothLesson ../dist_studio/shot_3_split_proof.png --frame=850 --props=./timeline.json
+            npx remotion still TollboothLesson ../dist_studio/shot_4_summary.png --frame=1050 --props=./timeline.json
+          else
+            npx remotion render TollboothLesson ../dist_studio/tollbooth_lr_ds_1080p_30fps.mp4 --props=./timeline.json --concurrency=2
+          fi
+
+      - name: رفع مخرجات الاستوديو للتنزيل
+        uses: actions/upload-artifact@v4
+        with:
+          name: remotion-studio-${{ inputs.mode }}
+          path: dist_studio/
+          retention-days: 7
