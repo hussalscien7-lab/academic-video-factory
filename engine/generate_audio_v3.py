@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-محرك الصوت الأكاديمي v3:
-- يدعم Gemini 3.8 Flash TTS (عبر GEMINI_API_KEY المجاني من Google AI Studio) بأعلى جودة استوديو.
+محرك الصوت الأكاديمي v3.1:
+- يدعم Gemini 3.8 Flash TTS عبر واجهة v1beta الرسمية في Google AI Studio.
 - يطبّق قاموس النطق الإلزامي (engine/pronunciation.json) قبل التوليد.
-- يتراجع تلقائيًا إلى edge-tts إذا لم يكن GEMINI_API_KEY مضافًا بعد، لضمان التشغيل الفوري.
+- يتراجع تلقائيًا إلى edge-tts في حال عدم توفر المفتاح أو تجاوز الحد.
 """
 
 import argparse
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -45,49 +46,47 @@ def generate_segment_gemini_tts(
     model_name: str,
     voice_name: str,
 ) -> None:
-    """توليد صوت عبر Gemini 3.8 Flash TTS (google-genai SDK)."""
+    """توليد صوت عبر Gemini 3.8 Flash TTS على واجهة v1beta."""
     from google import genai
-    from google.genai import types
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    client = genai.Client(
+        api_key=os.environ["GEMINI_API_KEY"],
+        http_options={"api_version": "v1beta"},
+    )
     style_instruction = (
         "Speak as a calm, articulate, authoritative university computer science professor "
         "explaining in clear Modern Standard Arabic with natural pauses and emphasis."
     )
 
-    try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=[{
-                "role": "user",
-                "parts": [{
-                    "text": text,
-                    "speech_metadata": {"style": style_instruction},
-                }],
-            }],
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-                    )
-                ),
-            ),
-        )
-    except Exception:
-        # توافق احتياطي مع صيغة النص المباشر
-        response = client.models.generate_content(
-            model=model_name,
-            contents=text,
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-                    )
-                ),
-            ),
-        )
+    payload_contents = [{
+        "role": "user",
+        "parts": [{
+            "text": text,
+            "speech_metadata": {"style": style_instruction},
+        }],
+    }]
+
+    last_err = None
+    response = None
+    for voice_cfg in (
+        {"prebuilt_voice_config": {"voice_name": voice_name}},
+        {"voice": voice_name},
+    ):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=payload_contents,
+                config={
+                    "response_modalities": ["AUDIO"],
+                    "speech_config": {"voice_config": voice_cfg},
+                },
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+
+    if response is None:
+        raise RuntimeError(f"تعذّر استدعاء Gemini 3.8 TTS: {last_err}")
 
     audio_bytes = None
     mime_type = "audio/pcm"
@@ -103,7 +102,6 @@ def generate_segment_gemini_tts(
     if not audio_bytes:
         raise RuntimeError("لم يُرجع Gemini TTS بيانات صوتية.")
 
-    raw_tmp = out_mp3.with_suffix(".raw")
     if "pcm" in mime_type.lower() or "l16" in mime_type.lower():
         wav_tmp = out_mp3.with_suffix(".wav")
         with wave.open(str(wav_tmp), "wb") as wf:
@@ -117,6 +115,7 @@ def generate_segment_gemini_tts(
         )
         wav_tmp.unlink(missing_ok=True)
     else:
+        raw_tmp = out_mp3.with_suffix(".raw")
         raw_tmp.write_bytes(audio_bytes)
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(raw_tmp), "-c:a", "libmp3lame", "-b:a", "160k", str(out_mp3)],
@@ -176,7 +175,7 @@ async def build_audio(
         }
         out_timeline.parent.mkdir(parents=True, exist_ok=True)
         out_timeline.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"✓ Dry-run ناجح لمحرك الصوت v3: {out_timeline}")
+        print(f"✓ Dry-run ناجح لمحرك الصوت v3.1: {out_timeline}")
         return
 
     use_gemini = (tts_engine == "gemini") and bool(os.environ.get("GEMINI_API_KEY", "").strip())
